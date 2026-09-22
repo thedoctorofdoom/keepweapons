@@ -16,12 +16,12 @@ pbx_keep_all_weapons_addon/
 └── zscript/
     └── Weapons/
         ├── BaseWeapon.zc                   # PB_WeaponBase class + subclasses (overrides PB upstream)
-        └── BaseWeapon_Functions.zsc        # extend class PB_WeaponBase — utility functions (3-way merge: PB upstream + Monster Pack execution handlers + KeepWeapons CVar guards)
+        └── BaseWeapon_Functions.zsc        # extend class PB_WeaponBase — utility functions (3-way merge: PB upstream + Monster Pack execution handlers + KeepWeapons CVar guards / PB_ExecuteGeneric fix)
 ```
 
 ## How It Works
 
-Three code locations implement the keep-all-weapons behavior:
+Four code locations implement the keep-all-weapons behavior (the first three are CVar-gated toggles; the fourth is an unconditional Monster Pack compatibility fix):
 
 1. **`BaseWeapon.zc` — `HandlePickup()` override (line ~88)**
    Reads `pbx_keep_all_weapons` from the owning player's CVars. When `true`:
@@ -34,7 +34,7 @@ Three code locations implement the keep-all-weapons behavior:
 3. **`BaseWeapon_Functions.zsc` — `PB_SelectIfUpgrade()` (line ~499)**
    Early-returns when `pbx_keep_all_weapons` is `true`, preventing forced weapon-switch to the upgrade.
 
-All three sites use the same CVar-check pattern:
+The first three sites use the same CVar-check pattern:
 
 ```zscript
 if(invoker && invoker.owner && invoker.owner.player && Cvar.GetCVar("pbx_keep_all_weapons", invoker.owner.player).GetBool())
@@ -43,23 +43,13 @@ if(invoker && invoker.owner && invoker.owner.player && Cvar.GetCVar("pbx_keep_al
 
 The `HandlePickup` variant reads via `owner` directly (not `invoker`) because it executes in the context of the existing inventory item, not an action function.
 
-### Addon Stack & VFS Ownership
-
-The full runtime stack loads in this order: **PB → Glory Kills → Monster Pack → KeepWeapons**. Several files under `zscript/Weapons/` are provided by more than one layer of that stack; GZDoom's VFS only compiles the last-loaded archive's copy of a given path, so the table below tracks which layer's version actually wins at runtime:
-
-| File | Provided by | Winner |
-|---|---|---|
-| `zscript/Weapons/BaseWeapon.zc` | PB, KeepWeapons | KeepWeapons |
-| `zscript/Weapons/BaseWeapon_Functions.zsc` | PB, Monster Pack, KeepWeapons | KeepWeapons |
-| `zscript/Weapons/BaseWeapon_Melee.zsc` | PB, Glory Kills | Glory Kills |
-| `zscript/Weapons/BaseWeapon_Executions.zsc` | PB, Monster Pack | Monster Pack |
-| `zscript/Weapons/BaseWeapon_Barrels.zsc` | PB only (new file, Aug 2026) | PB |
-| `zscript/Weapons/BaseWeapon_Equipment.zsc` | PB only (new file, Sep 2026) | PB |
-| `zscript/Weapons/Keepweapmanager.zsc` | PB only (new file, Sep 2026) | PB |
-
-**Cross-addon staleness note (re-verified Sep 2026)**: Glory Kills was refreshed locally on 2026-09-13 (commit `8049fc2`, "Sync with PB_Staging: restore PB's bespoke executions under GloryKills"). Re-diffing its `zscript/Weapons/BaseWeapon_Melee.zsc` against the current PB upstream (CRLF/LF-normalized) shows it is current: it already uses `PB_BarrelToken` everywhere it checks for a held barrel, and differs from upstream only in its intentional changes (the `#Include` of a new `BaseWeapon_Glorykill.zsc`, a commented-out legacy `QuickMelee` label, and a trailing-newline difference). The previous staleness claim about this file no longer applies.
-
-However, the same refresh introduced a new file, `zscript/GloryKills/BaseWeapon_Glorykill.zsc`, which doesn't collide with any KeepWeapons/PB path (so it raises no VFS question) but does deepen the existing cross-addon coupling: it also `extend class PB_WeaponBase`, and its `GK_ExecutionHandlerString()` default case calls `PB_ExecutionHandlerString(monster)` — the function KeepWeapons owns via `BaseWeapon_Functions.zsc`'s VFS win. More notably, that new file's own `PB_ExecuteGK()` function still gates on the **legacy** `GrabbedBarrel`/`GrabbedFlameBarrel`/`GrabbedIceBarrel` inventory tokens rather than the `PB_BarrelToken` class — i.e., the same class of staleness the old note used to describe for `BaseWeapon_Melee.zsc`, just relocated to this new file. Those legacy token actors still exist upstream, so it won't hard-error, but Glory Kill barrel-holding detection in this new path may silently stop matching. This remains a Glory Kills concern, not a KeepWeapons one, but is flagged here for the same reason as before: the coupling runs through a function this addon owns.
+4. **`BaseWeapon_Functions.zsc` — `PB_ExecutionHandlerString()` `default:` case — `PB_ExecuteGeneric` deviation**
+   Upstream's `default:` case reads:
+   ```zscript
+   default:
+       return (monster.FindState("Execution") || monster.FindState("Death.Execution", true)) ? PB_ExecuteGeneric() : PB_ExecuteFast();
+   ```
+   KeepWeapons replaces this with an unconditional `return PB_ExecuteGeneric();`. This is **not** CVar-gated — Monster Pack's own `BaseWeapon_Executions.zsc` (which wins the VFS over PB's, since Monster Pack loads after PB) does not define the `Execution_Fast`-family state labels that `PB_ExecuteFast()` needs, so calling it would resolve to a missing state at runtime for any unhandled monster falling through to `default:`. This is a required Monster Pack compatibility fix, not a toggle, and must be preserved verbatim on every rebase.
 
 ## Class Hierarchy
 
@@ -116,10 +106,12 @@ If PB updates `BaseWeapon.zc`, this addon must be rebased:
 
 #### BaseWeapon_Functions.zsc (three-way merge: PB upstream + Monster Pack + KeepWeapons)
 
+**Upstream file split (Sept 2026)**: PB's Sept 22 2026 update split what used to be a single upstream `BaseWeapon_Functions.zsc` into three files: `BaseWeapon_Functions.zsc`, `BaseWeapon_Equipment.zsc`, and `BaseWeapon_Barrels.zsc`. KeepWeapons only overrides `BaseWeapon_Functions.zsc` — it does **not** override `BaseWeapon_Equipment.zsc` or `BaseWeapon_Barrels.zsc`. Those two are supplied by PB, and Monster Pack's pk3 doesn't ship them either, so there is no VFS conflict on them; leave them untouched on future rebases.
+
 This file is a **three-way merge** of:
 - **PB upstream** — the base code
-- **Monster Pack** — adds ~1,200 lines of execution handler functions (28 `PB_Execution*()` handler functions and 35 `case` entries in `PB_ExecutionHandlerString()`, as of the 30-Jul-2026 build) for custom monster melee executions
-- **KeepWeapons** — adds the two CVar guards in `PB_TakeIfUpgrade()` and `PB_SelectIfUpgrade()`
+- **Monster Pack** — adds ~1,200 lines of execution handler functions (27 `PB_Execution*()` handler functions and 31 `case` entries in `PB_ExecutionHandlerString()`) for custom monster melee executions
+- **KeepWeapons** — adds the two CVar guards in `PB_TakeIfUpgrade()` and `PB_SelectIfUpgrade()`, plus the unconditional `PB_ExecuteGeneric` fix in `PB_ExecutionHandlerString()`'s `default:` case (see "How It Works" item 4)
 
 **VFS conflict**: Both KeepWeapons and Monster Pack provide `zscript/Weapons/BaseWeapon_Functions.zsc`. GZDoom's VFS uses the last-loaded archive's version. Since KeepWeapons must load after Monster Pack, KeepWeapons' copy wins. If KeepWeapons' copy does not include Monster Pack's execution handlers, Monster Pack enemies will go invisible during melee executions (the monster dies into an invisible `TNT1` state but no correct execution puppet is spawned because `PB_ExecutionHandlerString` falls through to generic).
 
@@ -127,14 +119,12 @@ This file is a **three-way merge** of:
 
 1. Start from Monster Pack's version of `BaseWeapon_Functions.zsc` (which already includes PB upstream + execution handlers). If only PB updated (no new Monster Pack release), start from the PB raw file at `https://raw.githubusercontent.com/pa1nki113r/Project_Brutality/PB_Staging/zscript/Weapons/BaseWeapon_Functions.zsc` (capital `Weapons`) and re-inject the Monster Pack content (see below).
 2. Download via raw HTTP — do **not** rely on web-rendered content, as angle-bracket type parameters like `class<Ammo>` get silently stripped as HTML tags.
-3. Re-apply the two CVar guards in `PB_TakeIfUpgrade()` and `PB_SelectIfUpgrade()`.
-4. Preserve all Monster Pack execution handler code and all other upstream changes verbatim. The Monster Pack content lives in **two interleaved locations**, not one appended block: (a) the ~28 `PB_Execution*()` handler functions inserted between `PB_ExecuteCacodemon()` and `PB_ExecuteShotguny()`, and (b) the extra `case` entries inside `PB_ExecutionHandlerString()` (between the base `PB_Cacodemon` case and `default:`). When rebasing onto a fresh PB pull, take the new upstream wholesale (it may have added top-of-file code such as the `PB_OverlayLayers` enum and the `PB_ReadyFire` / `PB_SetZoom` / `PB_ClearDualWield` / `PB_SetupDualWield` action functions) and inject only these two Monster Pack blocks plus the two CVar guards.
+3. Re-apply the two CVar guards in `PB_TakeIfUpgrade()` and `PB_SelectIfUpgrade()`, and the unconditional `PB_ExecuteGeneric` fix in `PB_ExecutionHandlerString()`'s `default:` case (see "How It Works" item 4).
+4. Preserve all Monster Pack execution handler code and all other upstream changes verbatim. The Monster Pack content lives in **two interleaved locations**, not one appended block: (a) the ~27 `PB_Execution*()` handler functions inserted between `PB_ExecuteCacodemon()` and `PB_ExecuteShotguny()`, and (b) the extra `case` entries inside `PB_ExecutionHandlerString()` (between the base `PB_Cacodemon` case and `default:`). When rebasing onto a fresh PB pull, take the new upstream wholesale (it may have added top-of-file code such as the `PB_OverlayLayers` enum and the `PB_ReadyFire` / `PB_SetZoom` / `PB_ClearDualWield` / `PB_SetupDualWield` action functions) and inject only these two Monster Pack blocks, the two CVar guards, and the `PB_ExecuteGeneric` fix.
 
 > **May 2026 rebase note**: PB_Staging refactored this file, adding `enum PB_OverlayLayers` and the `PB_ReadyFire`/`PB_SetZoom`/`PB_ClearDualWield`/`PB_SetupDualWield` functions near the top of `extend class PB_WeaponBase`. A stale KeepWeapons override that lacked these caused 37 compile errors (`Unknown identifier 'PSP_LEFTGUN'`, `PB_SetZoom: action function not found`, etc.). The fix was a full rebase onto the new upstream with the Monster Pack blocks and CVar guards re-injected.
 
-> **August 2026 rebase note** (PB_Staging commit `1b5fdfb`, 2026-08-14): Several breaking upstream changes landed in this rebase. (1) **Barrel system rewrite** — a new `BaseWeapon_Barrels.zsc` and `PB_BarrelToken` class (`TYPE_EXPLOSIVE`/`TYPE_BURNING`/`TYPE_FROZEN`) replaced the old `HasBarrel`/`HasFlameBarrel`/`HasIceBarrel`/`Grabbed*Barrel` inventory tokens and `ReadyFlameBarrel`/`ReadyIceBarrel` states with a single `RaiseBarrel` → `ReadyBarrel` path; `PB_WeaponBase` gained a `bool hasBarrel` member, and `HandlePickup`'s ammo transfer is now clamped to `maxamount`. (2) **`QueueSmoke` signature change** — `NashGoreStatics.QueueSmoke()` now takes an `Actor self` parameter, and its five call sites moved out of this file into `zscript/Effects/Smoke.zs`; since KeepWeapons' guards don't touch these call sites, taking upstream's version wholesale was sufficient. (3) **Dual-wield tri-state fix** — `FiringLeftWeapon`/`FiringRightWeapon` changed from `bool` to a tri-state `int`, with new `A_RefireLeft`/`A_RefireRight` action functions and rewritten `A_DoPBLeftAction`/`A_DoPBRightAction`. (4) **Deliberate deviation from upstream** — at commit `1b5fdfb`, upstream's new `default:` case in `PB_ExecutionHandlerString()` was already a guarded ternary — `return (monster.FindState("Execution") || monster.FindState("Death.Execution")) ? PB_ExecuteGeneric() : PB_ExecuteFast();` — where only the else-branch reaches `PB_ExecuteFast()` (backed by new `Execution_Fast` states and a `PB_RotateCamera()` helper). KeepWeapons' `default:` instead called `PB_ExecuteGeneric()` unconditionally, because Monster Pack ships its own older `BaseWeapon_Executions.zsc` (which wins the VFS over PB's copy, per the [ownership table above](#addon-stack--vfs-ownership)) and that older file lacked the `Execution_Fast`/`Fast1`–`Fast3` states `PB_ExecuteFast()` requires — dispatching to it would have errored. This deviation was marked with a code comment in `BaseWeapon_Functions.zsc`. (Superseded by the September 2026 rebase note below, which replaced the unconditional call with a runtime probe.) (5) Monster Pack's 30-Jul-2026 build added a 28th execution handler, `PB_ExecuteD16Cyberdemon()` / `case 'D16Cyberdemon':`, re-injected alongside the other 27. **Verification**: both files were confirmed via a live compile test using a fresh upstream PB_Staging clone, Glory Kills, and the 30-Jul-2026 Monster Pack build, in both with- and without-Monster-Pack configurations — both reached `TITLEMAP - PB_Introduction` with zero ZScript errors/warnings in the log, and an in-game `pb_smg` upgrade pickup confirmed the CVar guard still works correctly. Note: on this UZDoom 4.14.3 macOS build, the "script parsing took NNNN ms" line reports `0.00 ms` (it's a DECORATE-parsing metric, not ZScript compile time, on this platform) — treat reaching `TITLEMAP - PB_Introduction` with a clean log as the reliable success signal instead of that timing number.
-
-> **September 2026 rebase note**: PB's `ZSCRIPT.zc` bumped its version directive from `version "4.14.2"` to `version "5.0"` — **UZDoom 5.0 is now a hard compile prerequisite**; the mod will not compile at all on 4.14.3. UZDoom 5.0.1 was installed locally and used for this rebase's verification. Against that baseline, the drift in the two files we own was small: (1) two stale `Spin`-token lines that upstream removed after commit `1b5fdfb` — `A_TakeInventory("Spin",1);` in `BaseWeapon.zc` and `A_SetInventory("Spin",0);` in `BaseWeapon_Functions.zsc` — were deleted to restore byte-for-byte parity. (2) PB added two new upstream-only files under `zscript/Weapons/` — `BaseWeapon_Equipment.zsc` (equipment wheel / grenade / mine / leech / rev-launcher states) and `Keepweapmanager.zsc` (a `KeepWeapManager` inventory class whose weapon-upgrade logic is entirely commented out and whose `pb_keepweapons` CVar no longer exists in PB's `CVARINFO`, so it does not compete with `pbx_keep_all_weapons`) — both PB-only per the [ownership table above](#addon-stack--vfs-ownership), requiring no code changes. (3) The `default:` case in `PB_ExecutionHandlerString()` was changed from the unconditional `return PB_ExecuteGeneric();` (see item 4 of the August note above) to an adaptive runtime probe: `return (monster.FindState("Execution") || monster.FindState("Death.Execution") || !invoker.FindState("Execution_Fast")) ? PB_ExecuteGeneric() : PB_ExecuteFast();`. This is now more valuable than a hardcoded deviation because Monster Pack is currently **unverified** against this update (see the Testing section below) — the adaptive guard makes the file self-correct for either a PB-only stack (where `Execution_Fast` resolves and matches upstream behavior exactly) or a Monster-Pack-loaded stack (where the probe fails and it falls back to the previously-shipped `PB_ExecuteGeneric()` behavior), rather than depending on a test that could not be run at rebase time. **Verification**: compile-tested PB + Glory Kills + KeepWeapons (Monster Pack deliberately excluded, see Testing section) on UZDoom 5.0.1 — reached `TITLEMAP - PB_Introduction` with zero `Script error` lines (only 3 pre-existing PB-side `Dictionary` deprecation warnings, unrelated to KeepWeapons). The `script parsing took NNNN ms` line still reports `0.00 ms` on 5.0.1, so the August note's reasoning for treating `TITLEMAP - PB_Introduction` as the authoritative success signal still holds.
+> **Sept 22 2026 rebase note**: Both `BaseWeapon.zc` and `BaseWeapon_Functions.zsc` were rebased onto new PB_Staging upstream. This upstream update removed a legacy `*Selected` / `ADSMode` / `KeepLaserDeactivated` / `Reloading`(token) / `Spin` inventory-token system and deleted `PB_WeapTokenSwitch()`, and split the old single-file `BaseWeapon_Functions.zsc` into three files as described above. Monster Pack's execution-handler content (~28 `PB_Execution*()` handler functions plus matching `case` entries in `PB_ExecutionHandlerString()`) and the CVar guards were re-spliced onto the new upstream base, and the `PB_ExecuteGeneric` deviation (item 4 above) was newly introduced to keep melee executions from crashing under Monster Pack. Structurally verified clean: zero diffs vs. upstream outside the four intended KeepWeapons change sites, and zero references to the removed upstream tokens.
 
 ## Development Guidelines
 
@@ -152,10 +142,10 @@ When adding new CVar-gated behavior:
 
 ### Testing
 
-- Load order matters: the full stack loads as **PB → Glory Kills → Monster Pack → KeepWeapons**, with this addon loading last. See [Addon Stack & VFS Ownership](#addon-stack--vfs-ownership) for why.
+- Load order matters: this addon must load **after** both Project Brutality and Monster Pack.
 - Test with `pbx_keep_all_weapons` both `true` and `false` to verify the toggle works and that `false` preserves stock PB behavior.
 - Test upgrade pickups, downgrade paths, dual-wield tokens, and ammo transfer.
-- **Monster Pack verification is currently deferred** (as of the September 2026 rebase): its author has not yet shipped a build against the new PB_Staging update, so testing melee executions on Monster Pack enemies (e.g., Behemoth, Hell Duke, Marauder) isn't meaningful right now — the stale 30-Jul-2026 build would be tested against upstream it predates. The addon's ~1,265 lines of Monster Pack execution-handler code in `BaseWeapon_Functions.zsc` remain in place untouched; they compile cleanly under the current ZScript version (confirmed by the September compile test) but are compiled-but-unexercised until an updated Monster Pack build lands. Resume full four-layer testing, including melee executions on Monster Pack enemies, once that build is available.
+- Test melee executions on Monster Pack enemies (e.g., Behemoth, Hell Duke, Marauder) to verify execution puppets spawn correctly and enemies do not vanish.
 
 ## Reference Documentation
 
@@ -164,7 +154,7 @@ These resources are authoritative for understanding and modifying ZScript/DECORA
 ### ZScript & Engine
 
 - **ZScript reference (primary)**: <https://github.com/zdoom-docs/stable>
-- **UZDoom source (versioned engine context)**: <https://github.com/UZDoom/UZDoom/tree/5.0> (the `UZDoom/UZDoom` repo has no `5.0.1` tag or branch as of Sep 2026 — its patch releases aren't separately tagged, so the `5.0` branch is the closest available ref for the 5.0.1 build in use; check for a `5.0.1` tag again on the next rebase)
+- **UZDoom source (versioned engine context)**: <https://github.com/UZDoom/UZDoom/tree/4.14.3>
 
 ### DECORATE & Actor Reference
 

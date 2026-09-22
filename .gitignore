@@ -1,2 +1,2 @@
-# Cursor workspace local files (machine-specific paths, agent transcripts, etc.)
-.cursor/rules/local-*.mdc
+# Cursor workspace files (plans, rules, agent transcripts, etc.)
+.cursor/
