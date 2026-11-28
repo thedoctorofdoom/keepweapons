@@ -230,7 +230,7 @@ extend class PB_WeaponBase
 		int amount1 = countinv(invoker.ammotype1); //reserve
 		int amount2 = dual ? countinv(invoker.ammotypeleft) : countinv(invoker.ammotype2); //to be loaded
 		
-		if(amount1 < equal) //if theres not reserve ammo enough to reload a single bullet
+		if(amount1 < equal && PB_GetChamberEmpty() && PB_GetMagEmpty()) //if theres not reserve ammo enough to reload a single bullet
 			return resolvestate(noAmmo);
 		
 		else
@@ -1572,7 +1572,7 @@ extend class PB_WeaponBase
 		}
 		return result;
 	}
-	
+		
 	////////////////////////////Monsters Pack Execution//////////////////////////////////////////////////////////
 
 action StateLabel PB_ExecutionHellDuke() {
@@ -2684,7 +2684,6 @@ action StateLabel PB_ExecutionD16Cyberdemon() {
 	}
 	
 ////////////////////////////////The End//////////////////////////////////////////////////////////////////
-		
 	action StateLabel PB_ExecutionHandlerString(Actor monster) {
 	
 		name enemy = monster.getClassName();
@@ -2854,7 +2853,6 @@ action StateLabel PB_ExecutionD16Cyberdemon() {
 			case 'OverLord':
 				return PB_ExecutionOverLord();	
 ///////////////////////////The End/////////////////////////////////////////////////////////////////////////
-				
 			default:
 // 				A_Print("Execution Failed");
 				// KeepWeapons deviation: upstream dispatches unhandled monsters to PB_ExecuteFast() (Execution_Fast/Fast1-Fast3
@@ -2998,7 +2996,7 @@ action StateLabel PB_ExecutionD16Cyberdemon() {
 		int targetMaxHealth = monster.spawnHealth();
 		int targetCurrentHealth = monster.health;
 		
-		if(targetCurrentHealth < 1 || monster.bDORMANT) {
+		if(targetCurrentHealth < 1 || monster.bDORMANT || monster.bFRIENDLY) {
 			return false;
 		} // In case the check desynced, found this during another gameplay
 		
