@@ -128,6 +128,8 @@ This file is a **three-way merge** of:
 
 > **Nov 28 2026 rebase note**: Both files were rebased onto PB_Staging as of 2026-11-25 (`302a59a0`, merge of PR #1518). Since the Sept 22 copies, upstream replaced the Revenant-launcher overlay in `Melee_Equipment_Handler_Overlay` with the general equipment layer (`PSP_EQUIPMENTLAYER`, `handlessEquip`, zoom-scaled equipment overlay), tightened `PB_CheckReload`'s no-ammo check so it also requires an empty chamber and magazine, and added `monster.bFRIENDLY` to `actorCanBeExecuted()`. The Monster Pack blocks, both CVar guards, and the `PB_ExecuteGeneric` default were re-applied on that upstream. Stripping those injections reproduces the upstream files exactly.
 
+> **Dec 26 2026 rebase note**: Both files were rebased onto PB_Staging as of 2026-12-25 (`41f451eb`, merge of PR #1524), from `302a59a0`. Only two upstream changes touched the overridden files: `BaseWeapon.zc` gained `A_WeaponOffset(0,32)` in the ledge-grab `FinishClimb` state (`b85f270f`), and `PB_RespectIfNeeded()` in `BaseWeapon_Functions.zsc` now reads the new `pb_respect_animations` CVar (`21524ddb`). That CVar is declared by PB itself, so this version needs a PB_Staging build from 2026-12-25 or later. The four KeepWeapons change sites and the Monster Pack blocks are unchanged.
+
 ## Development Guidelines
 
 ### Adding New Behavior
